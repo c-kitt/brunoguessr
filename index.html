@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrunoGuessr</title>
+<meta name="description" content="BrunoGuessr, Brown University's GeoGuessr club.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: calm, warm, a quiet hint of terminal.
+IDEA: a console on College Hill that finds where you are.
+PICTURE: a dotted globe that spins in and locks a red target onto Providence.
+COLOUR and TYPE: Brown's own palette: deep brown ground, cream text, Brown red target, a touch of gold; JetBrains Mono.
+LAYOUT: one screen: slim top bar, boot log left, globe right.
+*/
+:root{color-scheme:dark;--bg:#1c130e;--ink:#f1e6d6;--mute:#a8927f;--line:#3a2a20;--red:#E4002B;--gold:#FFC72C;--tan:#c9a982}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100svh;display:flex;flex-direction:column;background:radial-gradient(ellipse at 70% 45%,#2a1d15 0%,var(--bg) 60%);color:var(--ink);font:15px/1.7 "JetBrains Mono",ui-monospace,monospace;overflow-x:clip}
+a{color:inherit}
+.wrap{width:100%;max-width:1200px;margin:0 auto;padding:0 max(5vw,18px)}
+
+nav{border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:16px;height:60px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:500;font-size:15px;letter-spacing:.02em}
+.brand svg{width:22px;height:22px}
+.join{margin-left:auto;text-decoration:none;font-size:13px;letter-spacing:.06em;color:var(--ink);border:1px solid var(--tan);padding:8px 14px;border-radius:3px;transition:background .2s,color .2s}
+.join:hover{background:var(--ink);color:var(--bg)}
+.join:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+
+.hero{flex:1;display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:32px;align-items:center;padding-block:32px 48px}
+.log{font-size:clamp(14px,1.35vw,17px);color:var(--mute);white-space:pre-wrap;min-height:9em}
+.log .ok{color:var(--gold)}
+.log .hit{color:var(--ink)}
+.cur{display:inline-block;width:.6em;height:1.15em;background:var(--tan);vertical-align:-.22em;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+.scope{position:relative;aspect-ratio:1;width:100%;max-width:min(620px,calc(100svh - 150px));justify-self:end;cursor:grab;touch-action:pan-y}
+.scope:active{cursor:grabbing}
+.scope canvas{position:absolute;inset:0;width:100%;height:100%}
+.read{position:absolute;right:0;top:0;text-align:right;font-size:12px;color:var(--mute);line-height:1.6}
+.read b{font-weight:400;color:var(--gold)}
+.tgt{position:absolute;right:0;bottom:0;text-align:right;font-size:12px;color:var(--mute);opacity:0;transition:opacity .6s}
+.tgt.on{opacity:1}
+.tgt b{font-weight:400;color:var(--red)}
+
+@media(max-width:860px){
+  .hero{grid-template-columns:minmax(0,1fr)}
+  .scope{justify-self:center;max-width:460px}
+  .log{min-height:0}
+}
+@media(prefers-reduced-motion:reduce){.cur{animation:none}}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#" aria-label="BrunoGuessr home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#c9a982" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2" fill="#E4002B" stroke="none"/><path d="M12 1.5v5M12 17.5v5M1.5 12h5M17.5 12h5"/></svg>
+      BrunoGuessr
+    </a>
+    <a class="join" href="https://discord.gg/brunoguessr" target="_blank" rel="noopener">JOIN THE DISCORD&nbsp;↗</a>
+  </div>
+</nav>
+
+<main class="wrap hero">
+  <div class="log" id="log" role="status" aria-label="BrunoGuessr, Brown University's GeoGuessr club. Location: Providence, Rhode Island."></div>
+  <div class="scope" id="scope" role="img" aria-label="A dotted globe that spins and locks onto Providence, Rhode Island">
+    <canvas id="cv"></canvas>
+    <div class="read">LAT <b id="la">00.0000</b><br>LON <b id="lo">000.0000</b></div>
+    <div class="tgt" id="tgt"><b>●</b> PROVIDENCE, RI</div>
+  </div>
+</main>
+
+<script>
+{
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = id => document.getElementById(id);
+
+// boot log
+const lines = [
+  ['> brunoguessr v1.0', '', '', 'hit'],
+  ['> loading street imagery', ' ...... ', 'OK'],
+  ['> reading the clues', ' ........... ', 'OK'],
+  ['> triangulating position', ' ...... ', 'OK'],
+  ['> located: brown university, providence', '', '', 'hit']
+];
+const log = $('log');
+const fmt = l => (l[3] ? `<span class="${l[3]}">${l[0]}</span>` : l[0]) + l[1] + (l[2] ? `<span class="ok">${l[2]}</span>` : '');
+if (reduce) log.innerHTML = lines.map(fmt).join('\n') + '\n<span class="cur"></span>';
+else {
+  let li = 0, ci = 0, html = '';
+  const step = () => {
+    if (li >= lines.length) { log.innerHTML = html + '<span class="cur"></span>'; return; }
+    const l = lines[li], full = l[0] + l[1];
+    if (ci < full.length) { ci += 2; log.innerHTML = html + full.slice(0, ci) + '<span class="cur"></span>'; setTimeout(step, 22); }
+    else { html += fmt(l) + '\n'; li++; ci = 0; setTimeout(step, li === lines.length - 1 ? 700 : 220); }
+  };
+  setTimeout(step, 300);
+}
+
+// globe
+const box = $('scope'), cv = $('cv'), ctx = cv.getContext('2d');
+const laEl = $('la'), loEl = $('lo'), tgt = $('tgt');
+const D = Math.PI / 180, HOME = { lat: 41.8268, lon: -71.4025 }, REST = 30;
+// land mask: equal-area grid, 1.1 degree spacing, one bit per cell
+const MASK = '/P///+N/////4f/x//9/wP/M////B/h/if///z/g/wv7/////0D/f4D/////fwD//wH8/////wcA//0D4P////9/AACK/wH0//////8BAAACGAD+//////8DAAAIMADg///3////AAAAACQAAPz+v////wUAAAAADgAAAPw/////BwAAAABAAAAAAPzP//+/AAAAAADAAAAAAIAP+P//AQAAAAAAAAAAAAAABgCYwAEAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAIABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADADwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAHAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAA4AcAAAAAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAAAPgAAAAAAAAAAAAAAAAAAAAAAAAAGAAAAAAAAAACAHwAAAAAAAAAAAAAAAAAAAAAAGAAwAAAAAAAAAAAA+AEAAAAAAAAAAAAAAAAAAAAAAAYAIAAAAAAAAAAAAPgHAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAfwEAAAAAAAAAAAAAAAAAAAAAAAAAgAMAAAAAAAAAAAD/BwAAAAAAAAAAAAAAAAAAAAAA/gAAHAAAAAAAAAAAAPD/AAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAPh/AAAAAAAAAAAAAAAAAAAAAABA/wAAAgAAAAAAAAAAAID/HQAAAAAAAAgAAAAAAAAAADAA4D8AAAAAAAAAAAAAAADA/w8AAAAAAAD8AQAAAAAAAADwB/h/AAAAAAAAAAAAAAAAAP5/AAAAAAAAwD8AAAAAAAAAAP7A/x8AAAAAAAAAAAAAAADA/z8AAAAAAADwHwAAAAAAAAAA////HwAAAAAAAAAAAAAAAID//wAAAAAAAOD/AAAAAAAAAAD8////AAAAAAAAAAAAAAAAAPj/HwAAAAAAAP4fAAAAAAAAAID///8/AAAAAAAAAAAAAAAAAPz/DwAAAAAAAP8/AAAAAAAAAID///9/AAAAAAAAAAAAAAAAAOD/fwAAAAAAAPz/AQAAAAAAAAD8////AwAAAAAAAAAAAAAAAAD8/w8AAAAAAAD/PwAAAAAAAAAA/////wEAAAAAAAAAAAAAAAAA/P8fAAAAAAAA//8BBwAAAAAAAPz///8DAAAAAAAAAAAAAAAAAPD//wEAAAAAAPj/H3gAAAAAAADA////HwAAAAAAAAAAAAAAAAAA/v//AQAAAAAA/v8DHgAAAAAAAPD///8DAAAAAAAAAAAAAAAAAAD+//8DAAAAAAD//wMeCAAAAAAAgP///wcAAQAAAAAAAAAAAAAAAPj//w8AAAAAAPz/D/CAAAAAAAAA8P//HwAAAAAAAAAAAAAAAAAAwP///wAAAAAA4P//AR8AAAAAAAAA+P//AAAAAAAAAAAAAAAAAAAA+P//PwAAAAAA+P//gAcAAAAAAAAA/P9/AAAABAAAAAAAAAAAAAAA/P//PwAAAAAA+P//hw8AAAAAAAAA+P95AAAAAAAAAAAAAAAAAAAA/v///wAAAAAA4P//P3gAAAAAAAAAgP/DAwAAAAAAAAAAAAAAAAAA8P///w8AAAAAAP7//wMGAAAAAAAAAGA+OAAAAAAIAAAAAAAAAAAAAP7///8DAAAAAID///+AAAAAAAAAAACADwYAAAAAAAAAAAAAAAAAAID/////AQAAAACA//9/QAAAAAAAAAAAgB8CAAAAAAAAAAAAAAAAAADA/////wMAAAAAAP///wAAAAAAAAAAAAADBAAAAAAAAAAAAAAAAAAAgP////8fAAAAAAD+//8BAAAAAAAAAAAAAAAIIAAAAAAAAAAAAAAAAAD+/////wAAAAAA+P//BwAAAAAAAAAAgACAGAAAAAAAAAAAAAAAAAAA8P////8PAAAAAID//z8AAAAAAAAAwAMAgM8ABAAAAAAAAAAAAAAAAID//////wAAAAAA+P//BwAAAAAAAAA/AADgDwAAAAAAAAAAAAAAAAAA+P////8fAAAAAAD///8AAAAAAAAAAAAAAPwzAgAAAAAAAAAAAAAAAAD+/////wEAAAAAwP//PwAAAAAAAAAGgAKAfxAAAAAAAAAAAAAAAAAAAP////8/AAAAAAD4//8/AAAAAAAAwAPEEfwPAAAAAAAAAAAAAAAAAACA////9wIAAAAAAP7//x8AAAAAAADw5GMA9gAAAAAAAAAAAAAAAAAAAMD///93AAAAAAAA////HwAAAAAAADr4cYgBgAAAAAAAAAAAAAAAAAAA4P///wcAAAAAAID///8fAAAAAAAADvwJAAAAAAAAAAAAAAAAAAAAAADg////AAAAAAAAwP///x8AAAAAAIAH/3gCAAAAAAAAACAAAAAAAAAAAOD//38AAAAAAADg////HwAAAAAAwAX+AAEAAAAAAAAAAAAAAAAAAAAA4P//HwAAAAAAAPD///8/AAAAAAAwAT4AAAAAAAAAAAAAAAAAAAAAAADw//8PAAAAAAAA/P///x8AAAAAAOYADgAAAAAAAAAAAAAAAAAAAAAAAPz//wAAAAAAZ+D/////DwAAAADAOAAOAAAAAAAAAAAAAAAAAAAAAAAA//8DAAAAAPB//P////8DAABAAAADwEAAAAAAAAAAAAAAAAAAAAAAAPL/PwAAAACA////////fwAAAAgAEAAAGAAAAAAAAAAAAAAAAAAAAABw/v8BAAAAAPj///////8PAACQAIABAIABAAAAAAAAAAAAAAAAAAAAgIn7DwAAAADA/////////wAAgAUACAIAAQAAAAAAAAAAAAAAAAAAAAAD/BIAAAAAAP///////+8HAAAOACAcAAAAAAAAAAAAAAAAAAAAAAAADiAAAAAAAAD///////8PCAAAHgBgfAAgAAAAAAAAAAAAAAAAAAAAAAcAAAAAAACA////////HwAAAB8AoD8ACAAAAAAAAAAAAAAAAAAAAPADAAAAAAAA4P///////z0AAMAHAPgfAAEAAAAAAAAAAAAAAAAAAAD/AAAAAAAAAPz//////48fAAB8AID/AQwAAAAAAAAAAAAAAAAAAIB9AAAAAAAAAMD//////z/+AwDwB0D+AzAAAAAAAAAAAAAAAAAAAMD/AQAAAAAAAID//////3/8HwDgHwD/A8AAAAAAAAAAAAAAAAAAAPD/AeQYAAAAAAD//////z/+PwDgP4D/AUAAAAAAAAAAAEAAAAAAAP7BAOAAAAAAAOD//////4//HwD8H/A/BgAAAAAAAAAAAAAAAAAAwB8cwAAAAAAAAPz/////f/7/AcD/w/8jAAAAAAAAAAAACAAAAAAAfwDAAAAAAAAA+P///////P8H8P+H/08AAAAAAAAAAAAAAAAAAIA/ABwAAAAAAAD8/////z/+/wP4/////yAAAAAAAAAAAAAAAAAA8AcAAAAAAAAAgP//////8/8PwP////8/AQAAAAAAAAAAAAAAAOQ/AAAAAAAAAAD8/////+f/EcD//////wUAAAAAAAAAAAAAAADkfwAYAAAAAAAA/P/////zf+D//////38AAAAAAAAAAAAAAADA/A8AAwAAAAAAAP////+//+f///////8PAAAAAAAAAAAAAAAA+n8ABAAAAAAAAPj//////+f///////8fCAAAAAAAAAAAAAAA/H8EAgAAAAAAAPz////v//n///////8HAAAAAAAAAAAAAADI//8/AAAAAAAAwP//////7////////x8AAAAAAAAAAAAAAND///8AAAAAAACA///HB/7/////////HwgAAAAAAAAAAAAA/P//fwAAAAAAAOD/fzCA//////////8BAQAAAAAAAAAAAOD///8DAAAAAAAA/z8AAP7/////////ARwAAAAAAAAAAAD8////BwAAAAAAAP8fAKD/////////P4gPAAAAAAAAAADA/////wAAAAAAAAh/AAD8/////////2BwAAAAAAAAAADA////fwAAAAAAABxgAvj/x///////fwwcAAAAAAAAAAD8////BwAAAAAA8AMo6v8f/v////9/MEAAAAAAAAAAAPj///8fAAAAAAD4AyDz/x///////z8MIAAAAAAAAAAA/////wcAAAAAAD8QP///+f//////e4AAAAAAAAAAAP7///8/AAAAAAB/wPg5fPz//////z8gAAAAAAAAAOD/////AQAAAAD4R+MH8PH///////8AAQAAAAAAAMD/////AQAAAACEz/wDfP7///////9hAAAAAAAAAPz///9/AwAAAAD88x/58f///////0cAAAAAAAAA/P////8BAAAAAP//T/74////////AAAAAAAAAMD/////BwAAAAD8///7+////////wkAAAAAAADg//////AAAADA/////////////x8AAAAAAABA/////8YBAAAA/////////////y8AAAAAAAD8////PwgAAADi////////////vwAAAAAAAPj/////CwAAAOz///////////8fAAAAAADA/////X8AAABy/v//////////LyBAAAEAwP//f/4fAADAjP///////////wADAAAAgP////0/AAAABeD/////////D8ABABAA6P//B/8AAAAgCPz///////8fgAMAIAD6///APwAAAASa/////////wEcAAAC6P//AH8AAAAEGP7///////8BBgDgAP//D/AEAAAA2PH///////+HOADw7f//D3gABAAA/vL///////8PCcD///8/4AAMAAB+/////////68H8P///wci4AAA8Pn/////////D+L///+DHHgAAHj+/////////wn///9fPviAA/De////////XwIAAAA8PfjzP4QAAAAAAAAADwAAAAcD/v8DEoAAAAAAgAcAcATBA/7/ARQgAAAAAHwAg46ND+D/B74pAAAAAOCP8UWH/wGAAeT///8j/v/DBT+g/+/fBQAI/AMAfnngHwAAgPj/CAAAcNKBfwAAgPwvAAAAAAD8BwAA4A8AAADYB/8BAAR+EAAABMd/gAAEDgAAgLT/AwMAAAAAoPYPDAAGAABg/YMBCAAA4P8AAAAAAH8AAAAAAAMAAA==';
+const LAND = (() => {
+  const bin = atob(MASK), out = [];
+  let k = 0;
+  for (let lat = -84; lat <= 84.0001; lat += 1.1) {
+    const n = Math.max(1, Math.round(360 * Math.cos(lat * D) / 1.1));
+    for (let j = 0; j < n; j++, k++) {
+      if (bin.charCodeAt(k >> 3) >> (k & 7) & 1) {
+        const lon = -180 + (j + .5) * 360 / n;
+        out.push(Math.sin(lat * D), Math.cos(lat * D), lon * D, 0);
+      }
+    }
+  }
+  return new Float32Array(out);
+})();
+
+let lon0 = HOME.lon + (reduce ? 0 : 300), lat0 = reduce ? REST : -5;
+let landed = reduce, lockT = reduce ? 1 : 0, dragging = false, lx = 0, ly = 0, idle = null, flying = null;
+
+function size() {
+  const r = box.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (reduce) draw(0);
+}
+const ro = new ResizeObserver(size); ro.observe(box);
+
+function proj(lat, lon, R, cx, cy) {
+  const p = lat * D, l = (lon - lon0) * D, p0 = lat0 * D;
+  return {
+    x: cx + R * Math.cos(p) * Math.sin(l),
+    y: cy - R * (Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(l)),
+    v: Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(l)
+  };
+}
+function path(pts, R, cx, cy) {
+  ctx.beginPath(); let on = false;
+  for (const [a, b] of pts) { const q = proj(a, b, R, cx, cy); if (q.v > 0) { on ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); on = true; } else on = false; }
+  ctx.stroke();
+}
+
+function draw(now) {
+  const W = box.clientWidth, H = box.clientHeight;
+  if (!W) return;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.42;
+  ctx.clearRect(0, 0, W, H);
+
+  // soft body
+  const g = ctx.createRadialGradient(cx - R * .3, cy - R * .35, R * .1, cx, cy, R);
+  g.addColorStop(0, 'rgba(241,230,214,.07)'); g.addColorStop(1, 'rgba(241,230,214,.01)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+
+  // land dots (real coastlines, Natural Earth via world-atlas)
+  ctx.fillStyle = '#f1e6d6';
+  const p0 = lat0 * D, sp0 = Math.sin(p0), cp0 = Math.cos(p0), l0 = lon0 * D;
+  for (let i = 0; i < LAND.length; i += 4) {
+    const sp = LAND[i], cp = LAND[i + 1], l = LAND[i + 2] - l0, cl = Math.cos(l);
+    const v = sp0 * sp + cp0 * cp * cl;
+    if (v <= 0) continue;
+    const x = cx + R * cp * Math.sin(l), y = cy - R * (cp0 * sp - sp0 * cp * cl);
+    ctx.globalAlpha = .1 + v * .55; ctx.fillRect(x - .7 - v * .3, y - .7 - v * .3, 1.4 + v * .6, 1.4 + v * .6);
+  }
+  ctx.globalAlpha = 1;
+
+  // graticule + rim
+  ctx.strokeStyle = 'rgba(201,169,130,.13)'; ctx.lineWidth = .7;
+  for (let lo = -180; lo < 180; lo += 30) { const p = []; for (let la = -90; la <= 90; la += 3) p.push([la, lo]); path(p, R, cx, cy); }
+  for (let la = -60; la <= 60; la += 30) { const p = []; for (let lo = -180; lo <= 180; lo += 3) p.push([la, lo]); path(p, R, cx, cy); }
+  ctx.strokeStyle = 'rgba(201,169,130,.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+
+  // target
+  const q = proj(HOME.lat, HOME.lon, R, cx, cy);
+  if (q.v > 0 && lockT > 0) {
+    const e = 1 - (1 - Math.min(lockT, 1)) ** 3, s = 56 - 40 * e, k = s * .45;
+    ctx.strokeStyle = `rgba(228,0,43,${.25 + .75 * e})`; ctx.lineWidth = 1.5;
+    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      ctx.beginPath();
+      ctx.moveTo(q.x + sx * s, q.y + sy * (s - k)); ctx.lineTo(q.x + sx * s, q.y + sy * s); ctx.lineTo(q.x + sx * (s - k), q.y + sy * s);
+      ctx.stroke();
+    }
+    const pulse = reduce ? 0 : (now / 1400) % 1;
+    ctx.globalAlpha = e;
+    ctx.fillStyle = '#E4002B'; ctx.beginPath(); ctx.arc(q.x, q.y, 3.4, 0, 7); ctx.fill();
+    ctx.strokeStyle = `rgba(228,0,43,${(1 - pulse) * .7})`; ctx.beginPath(); ctx.arc(q.x, q.y, 4 + pulse * 18, 0, 7); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  const cLon = ((lon0 % 360) + 540) % 360 - 180;
+  laEl.textContent = (lat0 < 0 ? '-' : '') + Math.abs(lat0).toFixed(4).padStart(7, '0');
+  loEl.textContent = (cLon < 0 ? '-' : '') + Math.abs(cLon).toFixed(4).padStart(8, '0');
+}
+
+const ease = t => 1 - (1 - t) ** 4;
+function fly(ms) {
+  let d = ((HOME.lon - lon0) % 360 + 540) % 360 - 180;
+  if (!landed && Math.abs(d) < 200) d -= 360;
+  flying = { sLon: lon0, sLat: lat0, d, t0: performance.now(), ms };
+}
+function frame(now) {
+  if (flying) {
+    const t = Math.min((now - flying.t0) / flying.ms, 1), e = ease(t);
+    lon0 = flying.sLon + flying.d * e; lat0 = flying.sLat + (REST - flying.sLat) * e;
+    if (t >= 1) { flying = null; if (!landed) { landed = true; tgt.classList.add('on'); } }
+  }
+  if (landed && lockT < 1) lockT = Math.min(lockT + .025, 1);
+  draw(now);
+  requestAnimationFrame(frame);
+}
+
+if (reduce) { tgt.classList.add('on'); draw(0); }
+else { setTimeout(() => fly(3200), 300); requestAnimationFrame(frame); }
+
+box.addEventListener('pointerdown', e => {
+  if (!landed) return;
+  dragging = true; flying = null; lx = e.clientX; ly = e.clientY; clearTimeout(idle); box.setPointerCapture(e.pointerId);
+});
+box.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  lon0 -= (e.clientX - lx) * .4; lat0 = Math.max(-60, Math.min(70, lat0 + (e.clientY - ly) * .3));
+  lx = e.clientX; ly = e.clientY; if (reduce) draw(0);
+});
+const up = () => {
+  if (!dragging) return; dragging = false;
+  idle = setTimeout(() => { if (reduce) { lon0 = HOME.lon; lat0 = REST; draw(0); } else fly(1600); }, 1800);
+};
+box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+}
+</script>
+</body>
+</html>
